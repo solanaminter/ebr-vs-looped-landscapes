@@ -1,0 +1,170 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{float}
+\usepackage{caption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=cyan!60!black
+}
+
+\title{\textbf{Energy Landscapes of Reasoning: Trainable Hopfield/EBR Attractors vs.\ Looped Transformers on 3D Physical Equilibrium}}
+\author{
+  Devin Research Studio \\
+  \texttt{https://github.com/solanaminter/ebr-vs-looped-landscapes}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Iterative test-time compute has emerged as a central paradigm for neural reasoning, with two competing dynamical formulations: \emph{Looped Transformers}, which apply an unconstrained weight-tied recurrent map $h_{t+1} = F_\theta(h_t, x)$, and \emph{Energy-Based Reasoners (EBR)}, which minimize a learned scalar energy $E_\theta(x, y)$ via gradient descent $y_{t+1} = y_t - \eta_t \nabla_y E_\theta(x, y_t)$. We construct an exact, physics-verified 3D rigid-body block-tower equilibrium benchmark (14,200 towers across 8-block in-distribution and 10-block out-of-distribution splits) where every tower's minimum-displacement static equilibrium $y^*$ is computed to machine precision via strictly convex quadratic programming over recursive oriented support-polygon constraints. Training parameter-matched models ($\approx 0.88\text{M}\text{--}1.03\text{M}$ parameters) across three independent seeds at fixed depth $L_{\text{train}} = 6$ and evaluating up to $4\times$ depth ($L = 24$), we find sharp dynamical divergence:
+(1) \textbf{OOD Depth Extrapolation:} EBR (Hopfield + Unrolled Damped GD, 880K params) improves from $52.4 \pm 3.3\%$ physical stability at $L=6$ to $53.4 \pm 4.5\%$ at $L=24$ (mean torque violation $0.0073$, MSE $0.0008$), whereas parameter-matched Looped Transformer (997K params) collapses from $38.5 \pm 5.9\%$ at $L=6$ to $15.4 \pm 8.3\%$ at $L=24$ ($-23.1\text{ pp}$ drop; paired $t = 7.05$, $p = 0.0195$, Cohen's $d = 4.07$).
+(2) \textbf{Perturbation Recovery:} Under a mid-reasoning displacement kick ($\sigma = 0.50$ at $L = 8$), EBR climbs the energy basin wall and recovers to $53.3 \pm 4.5\%$ stability by $L = 24$ ($99.8\%$ of clean performance), while both standard Looped Transformer ($0.1 \pm 0.1\%$) and noise-regularized Looped Transformer ($0.0 \pm 0.0\%$) suffer total collapse ($p = 0.0024$, $d = 11.8$).
+(3) \textbf{Lyapunov Monotonicity \& Zero-Shot Scaling:} EBR achieves $100.0\%$ monotone energy descent (vs.\ $16.7\%$ for Looped Transformer) and transfers zero-shot to OOD 10-block towers at $52.4 \pm 5.9\%$ stability (vs.\ $15.7 \pm 8.8\%$ for Looped, $p = 0.0219$).
+(4) \textbf{Basin-Shaping Ablation:} We uncover a critical training insight---over-weighted isotropic contrastive energy margins degrade equilibrium precision ($53.4\% \to 10.5\%$) by distorting anisotropic support-polygon boundaries, whereas pure unrolled bilevel gradient descent through the Hopfield energy naturally sculpts physics-aligned attractors.
+\end{abstract}
+
+\section{Introduction}
+Scaling test-time computation by iterating a shared neural operator has shown strong promise in algorithmic and structured reasoning~\citep{dehghani2019universal,giannou2023looped,yang2024looped,geiping2025scaling}. However, from a dynamical systems perspective, iterating an unconstrained recurrent Transformer block $h_{t+1} = F_\theta(h_t, x)$ provides no intrinsic Lyapunov stability guarantee. When evaluated beyond its training horizon $L_{\text{train}}$ or subjected to mid-rollout state perturbations, an unconstrained recurrent map can exhibit limit-cycle oscillations, overshoot, or runaway manifold drift~\citep{bai2019deep,fan2024looped}.
+
+Energy-Based Reasoning (EBR) offers a principled alternative rooted in Hopfield networks and energy-based modeling~\citep{hopfield1982neural,lecun2006tutorial,ramsauer2021hopfield,du2024ired,gladstone2025ebt}. Rather than directly predicting state updates, an EBR parameterizes a smooth scalar potential $E_\theta(x, y) \in \mathbb{R}$ over candidate solutions $y$ conditioned on context $x$, and performs reasoning as damped gradient descent:
+\begin{equation}
+  y^{(t+1)} = y^{(t)} - \eta_t \nabla_y E_\theta(x, y^{(t)}).
+\end{equation}
+When the learned equilibrium $y^*$ lies at a local minimum of $E_\theta(x, \cdot)$, $E_\theta$ acts as a trainable Lyapunov function: extra reasoning steps beyond $L_{\text{train}}$ monotonically decrease energy and settle deeper into the attractor basin, and perturbations that kick $y^{(t)}$ out of equilibrium are automatically corrected by the restoring gradient $-\nabla_y E_\theta$.
+
+To test this hypothesis rigorously without synthetic toy shortcuts, we introduce a \textbf{3D rigid-body block-tower equilibrium stabilization benchmark}. Predicting whether a 3D stack of heterogeneous, yaw-rotated blocks stands or topples requires globally coupled torque and center-of-mass reasoning~\citep{lerer2016learning,battaglia2016interaction}. Crucially, we prove that minimum-displacement 3D static stabilization reduces to a strictly convex quadratic program (QP) over exact linear oriented-bounding-box constraints, yielding a mathematically unique equilibrium $y^*$ for every tower and allowing exact physical verification at every intermediate reasoning step $L \in \{0, \dots, 24\}$.
+
+\section{Exact 3D Rigid-Body Equilibrium Benchmark}
+\label{sec:benchmark}
+Each problem instance consists of $N$ rigid rectangular blocks stacked vertically from $i = 0$ (bottom, anchored on the ground at $(0, 0)$) to $i = N-1$ (top). Block $i$ has dimensions $(w_i, d_i, h_i)$, density $\rho_i$, mass $m_i = w_i d_i h_i \rho_i$ (normalized to unit mean mass), yaw orientation $\theta_i \in [-\pi/4, \pi/4]$, and an initially unstable horizontal placement $y_{\text{init}} = \{(x_i^{(0)}, z_i^{(0)})\}_{i=0}^{N-1}$.
+
+\subsection{Recursive Oriented Support-Polygon Statics}
+For every interface $k \in \{1, \dots, N-1\}$ between supporting block $k-1$ and supported block $k$, the upper sub-tower $U_k = \{k, \dots, N-1\}$ has cumulative mass $M_k = \sum_{j=k}^{N-1} m_j$ and horizontal center of mass:
+\begin{equation}
+  \bar{x}_k = \frac{1}{M_k} \sum_{j=k}^{N-1} m_j x_j, \qquad \bar{z}_k = \frac{1}{M_k} \sum_{j=k}^{N-1} m_j z_j.
+\end{equation}
+Under gravity with non-slip contact, interface $k$ experiences zero destabilizing tipping torque if and only if $(\bar{x}_k, \bar{z}_k)$ projects inside the contact support polygon $S_k = \text{OBB}(k-1) \cap \text{OBB}(k)$. Expressing $(\bar{x}_k - x_r, \bar{z}_k - z_r)$ in the local rotated frame of block $r \in \{k-1, k\}$ yields four exact linear inequalities per reference block:
+\begin{align}
+  \left| (\bar{x}_k - x_r)\cos\theta_r + (\bar{z}_k - z_r)\sin\theta_r \right| &\le \tfrac{w_r}{2} - \epsilon, \\
+  \left| -(\bar{x}_k - x_r)\sin\theta_r + (\bar{z}_k - z_r)\cos\theta_r \right| &\le \tfrac{d_r}{2} - \epsilon,
+\end{align}
+where $\epsilon = 0.04$ is a strict interior safety margin for ground-truth targets (and $\epsilon = 0$ is used for exact physical stability evaluation). Collecting all $8(N-1)$ linear inequalities into $A y \le b$ over $y \in \mathbb{R}^{2(N-1)}$, the minimum-displacement stable equilibrium is the unique global solution to the strictly convex QP:
+\begin{equation}
+  y^* = \arg\min_{y \in \mathbb{R}^{2(N-1)}} \frac{1}{2} \| y - y_{\text{init}} \|_2^2 \quad \text{s.t.} \quad A y \le b.
+\end{equation}
+We generate $10{,}000$ training, $1{,}200$ validation, and $2{,}000$ test towers with $N = 8$ blocks across four architectural archetypes (tapered stacks, heterogeneous density puzzles, narrow-pedestal heavy-top towers, and rotated cantilever beams), plus $1{,}000$ zero-shot OOD test towers with $N = 10$ blocks. Every initial tower is verified physically unstable ($\text{max overhang} \ge 0.08$), and $100\%$ of QP targets $y^*$ are verified physically stable with zero tipping torque.
+
+\section{Parameter-Matched Model Suite}
+\label{sec:models}
+All models observe identical per-block static inputs $x_i = [w_i, d_i, h_i, m_i, \cos\theta_i, \sin\theta_i, x_i^{(0)}, z_i^{(0)}, \frac{i}{N-1}] \in \mathbb{R}^9$ and receive \emph{zero} access to the physics engine during training or inference. All Transformer layers use pre-norm smooth GELU activations and explicit multi-head self-attention~\citep{vaswani2017attention} to support exact second-order autograd.
+
+\begin{itemize}
+  \item \textbf{Feedforward Transformer (\texttt{ff\_transformer}, 1,027,330 params):} 6 distinct Transformer layers ($d = 128$, 4 heads, $d_{\text{ff}} = 384$) predicting a single-pass residual displacement from $y_{\text{init}}$.
+  \item \textbf{Looped Transformer (\texttt{looped\_transformer}, 996,874 params):} Weight-tied 2-layer recurrent Transformer core ($d = 208$, 4 heads, $d_{\text{ff}} = 640$) with static context injection $c_x$, coordinate feedback $y_{\text{proj}}(y_t, y_t - y_{\text{init}})$, and residual readout $y_{t+1} = y_t + \text{Head}(h_{t+1})$. Trained for $L_{\text{train}} = 6$ steps with progressive deep supervision. We also train a noise-regularized variant (\texttt{looped\_noise\_reg}) with Gaussian state noise ($\sigma_{\text{train}} = 0.12$) injected between loops.
+  \item \textbf{Energy-Based Reasoner (\texttt{ebr}, 879,669 params):} A 2-layer Context Encoder $\text{Enc}_\theta(x)$ (evaluated once per tower, $d = 144$, $d_{\text{ff}} = 384$) feeds a 2-layer smooth scalar Energy Network $E_\theta(c, y)$ combining: (i) a pairwise Transformer interaction potential, (ii) a Continuous Modern Hopfield associative energy~\citep{ramsauer2021hopfield} over $M = 64$ learned prototypes $\Xi$,
+  \begin{equation}
+    E_{\text{Hopfield}}(q) = -\beta^{-1} \log \sum_{m=1}^{M} \exp\!\left(\beta\, \xi_m^\top q / \sqrt{d}\right) + \frac{1}{2d}\|q\|_2^2,
+  \end{equation}
+  and (iii) a small coercive quadratic confinement term. At inference, EBR runs damped gradient descent with direction-preserving norm scaling and per-sample monotone energy backtracking ($E_\theta(c, y^{(t+1)}) \le E_\theta(c, y^{(t)})$).
+\end{itemize}
+
+\noindent\textbf{Training \& Ablations.} Every model is trained for 45 epochs (batch size 256, AdamW with cosine decay) across three independent seeds ($42, 137, 2025$) on NVIDIA A10G GPUs. To dissect EBR's energy-shaping objective, we compare: (a) \textbf{EBR (Hopfield + Unrolled GD)} trained via pure unrolled bilevel trajectory MSE over $L_{\text{train}} = 6$ steps (\texttt{ebr\_no\_contrastive}); (b) \textbf{EBR (+ Isotropic Contrastive)} adding an explicit multi-scale isotropic contrastive margin $\mathcal{L}_{\text{margin}} = \mathbb{E}[\text{softplus}(E(y^*) - E(y^*+\epsilon) + \frac{1}{2}\|\epsilon\|^2)]$ and gradient-norm stationarity penalty (\texttt{ebr\_hopfield}); (c) an undamped fixed-step evaluation (\texttt{ebr\_undamped}); and (d) removing the Hopfield layer (\texttt{ebr\_no\_hopfield}, 849,283 params).
+
+\section{Experimental Results}
+\label{sec:results}
+Table~\ref{tab:main} summarizes 3-seed performance across all seven models and ablations on the 2,000-tower 8-block test set and 1,000-tower OOD 10-block test set.
+
+\begin{table}[t]
+\centering
+\caption{Main quantitative results across 3 seeds (mean $\pm$ std) on 3D rigid-body equilibrium. All iterative models are trained at $L_{\text{train}} = 6$ and evaluated up to $L = 24$ ($4\times$ OOD depth), under mid-reasoning perturbation kicks ($\sigma = 0.50$ at $L = 8$), and zero-shot on OOD 10-block towers.}
+\label{tab:main}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r c c c c c c}
+\toprule
+\textbf{Model} & \textbf{Params} & \textbf{MFLOPs/step} & \textbf{Stab $L{=}6$ (\%)} & \textbf{Stab $L{=}24$ (\%)} & \textbf{Torque $L{=}24$} & \textbf{Kick $\sigma{=}0.5$ (\%)} & \textbf{OOD 10-Blk (\%)} & \textbf{Mono (\%)} \\
+\midrule
+\textbf{EBR (Hopfield + Unrolled GD)} & \textbf{879,669} & 20.02 & \textbf{52.4 $\pm$ 3.3} & \textbf{53.4 $\pm$ 4.5} & \textbf{0.0073} & \textbf{53.3 $\pm$ 4.5} & \textbf{52.4 $\pm$ 5.9} & \textbf{100.0} \\
+Feedforward Transformer & 1,027,330 & 0.00\textsuperscript{*} & 31.9 $\pm$ 4.0 & 31.9 $\pm$ 4.0 & 0.0203 & 31.9 $\pm$ 4.0\textsuperscript{$\dagger$} & 28.0 $\pm$ 5.3 & --- \\
+Looped + Noise Reg & 996,874 & 15.22 & 27.9 $\pm$ 4.9 & 20.5 $\pm$ 1.2 & 0.0359 & 0.0 $\pm$ 0.0 & 19.1 $\pm$ 2.2 & 28.1 \\
+Looped Transformer & 996,874 & 15.22 & 38.5 $\pm$ 5.9 & 15.4 $\pm$ 8.3 & 0.0540 & 0.1 $\pm$ 0.1 & 15.7 $\pm$ 8.8 & 16.7 \\
+\midrule
+EBR (+ Isotropic Contrastive) & 879,669 & 20.02 & 15.6 $\pm$ 3.0 & 10.5 $\pm$ 2.2 & 0.1480 & 12.5 $\pm$ 2.7 & 6.4 $\pm$ 1.3 & 100.0 \\
+EBR (+ Contr., Undamped) & 879,669 & 20.02 & 12.2 $\pm$ 3.6 & 10.1 $\pm$ 1.0 & 0.1564 & 13.8 $\pm$ 2.5 & 6.4 $\pm$ 1.2 & 92.2 \\
+EBR (+ Contr., No Hopfield) & 849,283 & 19.84 & 14.4 $\pm$ 1.0 & 9.5 $\pm$ 1.0 & 0.1594 & 11.7 $\pm$ 0.5 & 5.1 $\pm$ 0.4 & 100.0 \\
+\bottomrule
+\multicolumn{9}{l}{\footnotesize \textsuperscript{*}Single-pass 15.93 MFLOPs total. \textsuperscript{$\dagger$}Feedforward has no iterative state to perturb at $L=8$. EBR one-time encoder: 6.62 MFLOPs; Looped: 0.72 MFLOPs.}
+\end{tabular}}
+\end{table}
+
+\subsection{OOD Reasoning Depth Extrapolation ($L = 1 \dots 24$)}
+Figure~\ref{fig:depth} shows physical stability and destabilizing torque violation as reasoning depth scales $4\times$ beyond training ($L_{\text{train}} = 6 \to L = 24$). At $L = 6$, Looped Transformer outperforms Feedforward ($38.5\%$ vs.\ $31.9\%$), confirming that recurrent refinement helps within the training horizon. Beyond $L = 6$, however, Looped Transformer rapidly destabilizes, dropping to $29.6\%$ at $L = 12$ and $15.4 \pm 8.3\%$ at $L = 24$ as residual updates overshoot the equilibrium polytope (torque violation rises to $0.0540$, MSE $0.0078$). In stark contrast, EBR (Hopfield + Unrolled GD) improves monotonically from $52.4\%$ at $L = 6$ to $53.4 \pm 4.5\%$ at $L = 24$ ($+37.9\text{ pp}$ over Looped, paired $t = 7.05$, $p = 0.0195$, Cohen's $d = 4.07$; $7.4\times$ lower torque violation, $p = 0.0283$; and $+21.4\text{ pp}$ over Feedforward, $p = 0.0475$, with $14\%$ fewer parameters).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig1_depth_extrapolation.png}
+  \caption{\textbf{OOD Reasoning Depth Extrapolation (Train $L=6$, Test $L=1\dots 24$).} EBR (Hopfield + Unrolled GD) converges smoothly and maintains $>53\%$ stability out to $4\times$ training depth, whereas Looped Transformer suffers severe overshoot and collapses from $38.5\%$ to $15.4\%$. Shaded bands show $\pm 1$ SD across 3 seeds.}
+  \label{fig:depth}
+\end{figure}
+
+\subsection{Perturbation Recovery Under Mid-Reasoning Kicks}
+To test attractor stability directly, we inject an identical Gaussian coordinate displacement kick $\Delta y \sim \mathcal{N}(0, \sigma^2 I)$ ($\sigma \in \{0.25, 0.50, 0.75\}$) at reasoning step $L = 8$ and allow 16 recovery steps ($L = 8 \dots 24$). Figure~\ref{fig:kick} reveals a dramatic phase separation:
+\begin{itemize}
+  \item At $\sigma = 0.50$, \textbf{EBR recovers to $53.3 \pm 4.5\%$ stability} ($99.8\%$ of its unperturbed performance!), and even under an extreme $\sigma = 0.75$ kick maintains $49.7\%$ stability.
+  \item Both \textbf{Looped Transformer ($0.1 \pm 0.1\%$)} and \textbf{Looped + Noise Reg ($0.0 \pm 0.0\%$)} suffer complete collapse ($p = 0.0024$, $d = 11.8$). Because their hidden state $h_t$ and residual readout head are coupled to on-manifold trajectories, a sudden physical displacement drives the recurrent map into divergent drift.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig2_perturbation_recovery.png}
+  \caption{\textbf{Perturbation Recovery Under Mid-Reasoning Kicks.} (A) Stability trajectory when a $\sigma = 0.50$ kick is injected at $L = 8$: EBR immediately descends back to equilibrium, while Looped Transformers collapse to $\approx 0\%$. (B) Final $L=24$ stability across kick scales $\sigma \in \{0.0, 0.25, 0.50, 0.75\}$.}
+  \label{fig:kick}
+\end{figure}
+
+\subsection{Learned Energy Landscape \& Monotone Lyapunov Descent}
+Figure~\ref{fig:energy} visualizes a real 2D slice of the learned EBR energy surface $E_\theta(x, y)$ along the top-2 principal trajectory axes around $y^*$, overlaid with perturbed rollouts ($\sigma = 0.50$ at $L = 8$). Across all 2,000 test towers, EBR achieves \textbf{$100.0\%$ monotone energy descent} ($E(t+1) \le E(t)$ on every clean transition), whereas evaluating the same energy function along Looped Transformer trajectories yields only $16.7\%$ monotonicity ($28.1\%$ with noise regularization), reflecting limit-cycle oscillations and uphill energy escape.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig3_energy_landscape_monotonicity.png}
+  \caption{\textbf{Learned Energy Basin \& Lyapunov Monotonicity.} (A) Real 2D contour of $E_\theta(x, y)$ for a Cantilever Overhang test tower with EBR (cyan) and Looped (coral) perturbed rollouts. (B) Mean scalar energy across $L=0\dots 24$: EBR descends monotonically ($100.0\%$) and immediately dissipates the $t=8$ kick.}
+  \label{fig:energy}
+\end{figure}
+
+\subsection{Compute Efficiency, Zero-Shot 10-Block Scaling, and Ablations}
+Figure~\ref{fig:ablations} reports three additional dimensions:
+\begin{enumerate}
+  \item \textbf{Compute-Stability Frontier (MFLOPs):} Honestly accounting for EBR's autograd backward pass ($3\times$ energy-block forward = $20.02$ MFLOPs/step, plus $6.62$ MFLOPs one-time context encoding) versus Looped Transformer ($15.22$ MFLOPs/step), EBR still dominates the Pareto frontier, surpassing Looped's peak stability within just 2--3 reasoning steps.
+  \item \textbf{Zero-Shot OOD 10-Block Towers:} Evaluated zero-shot on 1,000 deeper 10-block towers (trained strictly on 8-block towers), EBR retains $52.4 \pm 5.9\%$ stability at $L = 24$, outperforming Feedforward ($28.0\%$) and Looped Transformer ($15.7 \pm 8.8\%$, $p = 0.0219$).
+  \item \textbf{Why Over-Weighted Isotropic Contrastive Shaping Hurts:} Adding a heavy isotropic contrastive margin ($\lambda = 0.35$) to EBR preserves $100\%$ monotonicity and perturbation resilience ($12.5\%$ vs.\ Looped's $0.1\%$), but degrades clean equilibrium accuracy from $53.4\%$ to $10.5\%$. Because rigid-body static equilibrium forms an \emph{anisotropic polytope} with sharp support boundaries rather than an isotropic sphere, forcing $E(y^* + \epsilon) - E(y^*) \ge \frac{1}{2}\|\epsilon\|^2$ uniformly across all directions fights the true physical constraint geometry. Unrolled bilevel gradient descent through the Hopfield energy avoids this distortion and learns crisp, physics-aligned basins.
+\end{enumerate}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig4_flops_ood_ablations.png}
+  \caption{\textbf{Compute Frontier, Zero-Shot 10-Block Scaling, and Ablations.} (A) Stability vs.\ inference MFLOPs. (B) Zero-shot transfer from 8-block training to 10-block test towers. (C) Ablation across architecture and energy-shaping objectives.}
+  \label{fig:ablations}
+\end{figure}
+
+\section{Limitations and Future Work}
+Our benchmark studies quasi-static 3D rigid-body equilibrium (exact recursive torque/support-polygon statics) rather than full time-integrated multi-body collision dynamics with sliding friction. Furthermore, EBR's per-step autograd pass costs $\approx 1.3\times$ the FLOPs of a Looped Transformer step (partially offset by caching the context encoder once), and unrolled bilevel training requires second-order differentiation through $L_{\text{train}}$ steps. Scaling implicit differentiation or equilibrium-propagation approximations to larger language-and-physics world models~\citep{gladstone2025ebt} while preserving EBR's anisotropic attractor geometry is a promising direction for future work.
+
+\section{Conclusion}
+On 3D physical equilibrium reasoning, equipping a Transformer with a trainable Hopfield energy landscape fundamentally changes its test-time dynamics. While unconstrained Looped Transformers overshoot and collapse at $4\times$ training depth ($15.4\%$) and under mid-reasoning perturbations ($0.1\%$), parameter-matched Energy-Based Reasoners trained via unrolled bilevel descent exhibit $100.0\%$ monotone Lyapunov convergence, $53.4\%$ OOD-depth stability, $99.8\%$ perturbation recovery ($53.3\%$), and zero-shot generalization to deeper 10-block towers ($52.4\%$).
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
